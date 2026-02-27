@@ -11,11 +11,9 @@ function createAppError(message: string, status: number): AppError {
   return error;
 }
 
-export async function spendUserBonus(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
+
+//users/:id/spend
+export async function spendUserBonus(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const amount = Number(req.body?.amount);
 
@@ -23,24 +21,39 @@ export async function spendUserBonus(
       throw createAppError('amount must be a positive integer', 400);
     }
 
-    await spendBonus(req.params.id, amount);
+		const requestId = (req.headers['idempotency-key'] as string | undefined ) || req.body?.requestId;
 
-    res.json({ success: true });
-  } catch (error) {
-    next(error);
-  }
+		if (!requestId || typeof requestId !== 'string' || requestId.trim() === '') {
+      throw createAppError('requestId is required (body.requestId or Idempotency-Key header)', 400);
+    }
+
+		const result = await spendBonus(req.params.id, amount, requestId.trim())
+
+		res.json(result);
+	} catch (error) {
+		next(error);
+	}
 }
 
-export async function enqueueExpireAccrualsJob(
-  _req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    await bonusQueue.add('expireAccruals', {
-      createdAt: new Date().toISOString(),
-    });
 
+
+//jobs/expire-accruals
+export async function enqueueExpireAccrualsJob(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await bonusQueue.add(
+      'expireAccruals',
+      { createdAt: new Date().toISOString() },
+      {
+        jobId: 'expire-accruals',
+        attempts: 3,
+        backoff: {
+          type: 'exponential',
+          delay: 1000,
+        },
+        removeOnComplete: { count: 10 },
+        removeOnFail: { count: 10 },
+      },
+    );
     res.json({ queued: true });
   } catch (error) {
     next(error);
